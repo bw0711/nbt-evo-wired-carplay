@@ -30,6 +30,7 @@ static struct {
     unsigned char csm[140000];
     unsigned csmn;
     int identified, authenticated, failed, started, carplay_sent;
+    int no_lanes;   /* Evo port: the iPhone rejected the identification with lane guidance; the one without is sent */
     const struct iap2_carplay* cp;
     long long factory_wait, factory_wait_t0;   /* Evo port, --bridge-start: since when 4300 waits for the receiver */
 } g_l;
@@ -154,8 +155,12 @@ static int send_identification(void)
 {
     static const unsigned short sent[] = {0x5000, 0x5002, 0x5200, 0x5203, 0xae00, 0xae02, 0x4157, 0x4159,
                                           0x4154, 0x4156, 0xae03, 0x4301, 0x6800, 0x6802, 0x6803};
+    /* 5204 = lanes, offered with the display's lane limits (parameters 7, 8) only where cp_iap2dev.c passes them on
+     * to the head unit; as upstream cc672a5 (iOS 27 accepted it on the car, 2026-11-25); if an iPhone rejects it, the
+     * identification without is sent once more (on_message, 1D03) */
     static const unsigned short taken[] = {0xea00, 0xea01, 0x5001, 0x5201, 0x5202, 0xae01, 0x4158, 0x4155, 0x4300,
-                                           0x6801};
+                                           0x6801, 0x5204};
+    const int lanes = g_opt.iap2_factory && !g_l.no_lanes;
     unsigned char b[2048], g[256];
     unsigned at = 0, gn;
     at = prm_str(b, at, 0, "BMW NBT");
@@ -165,7 +170,7 @@ static int send_identification(void)
     at = prm_str(b, at, 4, "1.0");
     at = prm_str(b, at, 5, "1.0");
     at = prm_u16s(b, at, 6, sent, sizeof(sent) / sizeof(sent[0]));
-    at = prm_u16s(b, at, 7, taken, sizeof(taken) / sizeof(taken[0]));
+    at = prm_u16s(b, at, 7, taken, sizeof(taken) / sizeof(taken[0]) - (lanes ? 0 : 1));
     at = prm_u8(b, at, 8, 2);
     at = prm_u16(b, at, 9, 20);
     gn = prm_u8(g, 0, 0, 1);
@@ -187,11 +192,15 @@ static int send_identification(void)
     {   /* a route guidance display: without one the iPhone sends no 5201 / 5202 (car 2026-11-24, iOS 27) */
         gn = prm_u16(g, 0, 0, 1);
         gn = prm_str(g, gn, 1, "Instrument Cluster");
-        gn = prm_u16(g, gn, 2, 64);
-        gn = prm_u16(g, gn, 3, 64);
-        gn = prm_u16(g, gn, 4, 64);
-        gn = prm_u16(g, gn, 5, 64);
-        gn = prm_u16(g, gn, 6, 8);
+        gn = prm_u16(g, gn, 2, CP_RG_NAME_MAX);
+        gn = prm_u16(g, gn, 3, CP_RG_NAME_MAX);
+        gn = prm_u16(g, gn, 4, CP_RG_NAME_MAX);
+        gn = prm_u16(g, gn, 5, CP_RG_NAME_MAX);
+        gn = prm_u16(g, gn, 6, CP_RG_MANOEUVRES);
+        if (lanes) {
+            gn = prm_u16(g, gn, 7, CP_RG_LANE_DESC);   /* lane guidance: description length, storage */
+            gn = prm_u16(g, gn, 8, CP_RG_LANES);
+        }
         at = prm(b, at, 30, g, gn);
     }
     return csm_send(0x1d01, b, at);
@@ -540,7 +549,7 @@ static void on_message(unsigned id, const unsigned char* p, unsigned n)
     unsigned char out[1400], sig[128];
     unsigned at, len, sl;
     const unsigned char* v;
-    if (id != 0x5001 && id != 0xae01 && id != 0x5201 && id != 0x5202)
+    if (id != 0x5001 && id != 0xae01 && id != 0x5201 && id != 0x5202 && id != 0x5204)
         say("iap2: <- %04x (%u bytes)", id, n + 6);
     switch (id) {
     case 0x1d00:
@@ -559,6 +568,12 @@ static void on_message(unsigned id, const unsigned char* p, unsigned n)
             if (l < 4)
                 break;
             a += l;
+        }
+        if (g_opt.iap2_factory && !g_l.no_lanes) {   /* Evo port: once more as before lanes were offered */
+            g_l.no_lanes = 1;
+            say("iap2: identifying again without lane guidance");
+            send_identification();
+            break;
         }
         g_l.failed = 1;
         break;

@@ -10,7 +10,9 @@
  *    subscriptions, an identification that declares what the device role forwards, CarPlayStartSession to the head
  *    unit's receiver, its own media.state from NowPlayingUpdate;
  *  - the device role: mm-ipod's StartNowPlayingUpdates / StartCallStateUpdates / StartCommunicationsUpdates reach the
- *    iPhone unchanged, the iPhone's updates reach mm-ipod unchanged, also when longer than both sides' packets. */
+ *    iPhone unchanged, the iPhone's updates reach mm-ipod unchanged, also when longer than both sides' packets;
+ *  - route guidance: the identification offers lanes and, rejected, is sent once more without; the iPhone's route
+ *    from before mm-ipod connected reaches mm-ipod when it asks (5200), then live updates. */
 #include <assert.h>
 #include <pthread.h>
 #include <stdarg.h>
@@ -308,6 +310,8 @@ int main(void)
     static struct stream st;
     static unsigned char pl[70000], params[70000], big[3000];
     unsigned pln, session, n, at, k;
+    static unsigned char rg_m[64], rg_u[64];   /* the iPhone's route: a manoeuvre, an update */
+    unsigned rg_mn, rg_un;
     static const unsigned char detect[6] = {0xff, 0x55, 0x02, 0x00, 0xee, 0x10};
     /* the iPhone's SYN+ACK: version 1, 4 outstanding, packets of 0x200 (the bridge cuts its messages), acks for each */
     static const unsigned char psyn[19] = {1, 4, 0x02, 0x00, 0x07, 0xd0, 0, 22, 30, 1, 10, 0, 2, 11, 2, 1, 12, 1, 2};
@@ -345,7 +349,29 @@ int main(void)
     p_expect(0x1d01, params, &n);
     assert(list_has(params, n, 6, 0x5000) && list_has(params, n, 6, 0x4154) && list_has(params, n, 6, 0x4157));
     assert(list_has(params, n, 7, 0x5001) && list_has(params, n, 7, 0x4155) && list_has(params, n, 7, 0x4158));
+    {   /* route guidance with lanes for the display; an iPhone that rejects it gets the one without lanes once more */
+        unsigned l, l2;
+        const unsigned char* g = dprm_find(params, n, 30, &l);
+        assert(list_has(params, n, 7, 0x5201) && list_has(params, n, 7, 0x5202) && list_has(params, n, 7, 0x5204));
+        assert(g && dprm_find(g, l, 7, &l2) && dprm_find(g, l, 8, &l2));
+        p_msg(0x1d03, (const unsigned char*)"\0\x04\0\x1e", 4);
+        p_expect(0x1d01, params, &n);
+        g = dprm_find(params, n, 30, &l);
+        assert(list_has(params, n, 7, 0x5201) && !list_has(params, n, 7, 0x5204));
+        assert(g && dprm_find(g, l, 6, &l2) && !dprm_find(g, l, 7, &l2));
+    }
     p_msg(0x1d02, 0, 0);
+    {   /* the iPhone's route, before mm-ipod is there: manoeuvre 0 and the update that lists it */
+        unsigned char u[2];
+        put16(u, 1); at = dprm(rg_m, 0, 0, u, 2);
+        put16(u, 0); at = dprm(rg_m, at, 1, u, 2);
+        rg_mn = dprm(rg_m, at, 4, "Main St", 8);
+        p_msg(0x5202, rg_m, rg_mn);
+        put16(u, 1); at = dprm(rg_u, 0, 0, u, 2);
+        at = dprm(rg_u, at, 1, "\x01", 1);
+        put16(u, 0); rg_un = dprm(rg_u, at, 13, u, 2);
+        p_msg(0x5201, rg_u, rg_un);
+    }
     /* CarPlay available: the session goes to the head unit's receiver */
     { unsigned char g[8]; const unsigned gn = dprm(g, 0, 0, "\x01", 1); at = dprm(params, 0, 0, g, gn); p_msg(0x4300, params, at); }
     p_expect(0x4301, params, &n);
@@ -365,21 +391,41 @@ int main(void)
     { unsigned char sig[64]; memset(sig, 0x51, sizeof(sig)); at = dprm(params, 0, 0, sig, sizeof(sig)); a_msg(0xaa03, params, at); }
     assert(a_expect(params, &n) == 0xaa05);
     assert(a_expect(params, &n) == 0x1d00);
-    {
-        static const unsigned short s[] = {0x5000, 0x4154, 0x4157}, t[] = {0x5001, 0x4155, 0x4158, 0x4e09};
+    {   /* with route guidance, as the car's HUD proxy makes it */
+        static const unsigned short s[] = {0x5000, 0x4154, 0x4157, 0x5200, 0x5203},
+                                    t[] = {0x5001, 0x4155, 0x4158, 0x4e09, 0x5201, 0x5202, 0x5204};
         unsigned char l[16];
         unsigned i;
         at = dprm(params, 0, 0, "BMW RaHo", 9);
         at = dprm(params, at, 1, "F30-NBTEvo", 11);
         at = dprm(params, at, 2, "BMW", 4);
-        for (i = 0; i < 3; ++i) put16(l + 2 * i, s[i]);
-        at = dprm(params, at, 6, l, 6);
-        for (i = 0; i < 4; ++i) put16(l + 2 * i, t[i]);
-        at = dprm(params, at, 7, l, 8);
+        for (i = 0; i < 5; ++i) put16(l + 2 * i, s[i]);
+        at = dprm(params, at, 6, l, 10);
+        for (i = 0; i < 7; ++i) put16(l + 2 * i, t[i]);
+        at = dprm(params, at, 7, l, 14);
+        {   /* its route guidance display, as large as the bridge's own */
+            unsigned char g[80], u[2];
+            unsigned gn = 0;
+            for (i = 0; i <= 8; ++i) {
+                if (i == 1) { gn = dprm(g, gn, 1, "HUD", 4); continue; }
+                put16(u, i == 0 ? 1 : i == 6 || i == 8 ? 8 : 64);
+                gn = dprm(g, gn, i, u, 2);
+            }
+            at = dprm(params, at, 30, g, gn);
+        }
         a_msg(0x1d01, params, at);
     }
     assert(a_expect(params, &n) == 0x1d02);
     assert(a_expect(params, &n) == 0x4e09);
+    {   /* its StartRouteGuidanceUpdates for display 1: the iPhone's route so far, then live updates */
+        unsigned char s[8], u[2];
+        put16(u, 1);
+        a_msg(0x5200, s, dprm(s, 0, 0, u, 2));
+        assert(a_expect(params, &n) == 0x5202 && n == rg_mn && !memcmp(params, rg_m, n));
+        assert(a_expect(params, &n) == 0x5201 && n == rg_un && !memcmp(params, rg_u, n));
+        p_msg(0x5201, rg_u, rg_un);
+        assert(a_expect(params, &n) == 0x5201 && n == rg_un && !memcmp(params, rg_u, n));
+    }
 
     /* mm-ipod subscribes with its own attributes (iap2_Wifi.cfg [nowplaying]): the iPhone gets them unchanged */
     {

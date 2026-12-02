@@ -10,6 +10,10 @@
  * (we accept), and then the messages that carry what the head unit shows:
  *   mm-ipod -> iPhone: StartNowPlayingUpdates 5000, StartCallStateUpdates 4154, StartCommunicationsUpdates 4157
  *   iPhone -> mm-ipod: NowPlayingUpdate 5001, CallStateUpdate 4155, CommunicationsUpdate 4158
+ * and route guidance for a head-up display, when mm-ipod's side asks for it (StartRouteGuidanceUpdates 5200): the
+ * iPhone's RouteGuidanceUpdate 5201, RouteGuidanceManeuverUpdate 5202 and LaneGuidanceInformation 5204 go to mm-ipod
+ * with the display id it asked for. The iPhone already sends them to us (cp_iap2.c subscribes for its own display), so
+ * 5200 itself is not passed on; what came before mm-ipod asked is replayed (see rg_replay).
  * Everything else from mm-ipod is logged once and dropped. Design and the head unit side:
  * docs/research/iap2-factory-re-2026-11-27.md.
  *
@@ -29,6 +33,7 @@
 #include <sys/select.h>
 #include <sys/socket.h>
 #include <sys/time.h>
+#include <time.h>
 #include <unistd.h>
 #include "cp.h"
 
@@ -42,10 +47,12 @@ static struct {
     int thr_on;
     volatile int stop;
     pthread_mutex_t wmu;              /* writes to fd, sequence numbers */
+    pthread_cond_t ackcv;             /* mm-ipod acknowledged something (with wmu) */
     int auth;                         /* 1: ask mm-ipod for certificate and signature */
     /* link */
     unsigned inn;
     unsigned seq, last_rx, synced, up, maxlen;
+    unsigned acked, window, window_told;   /* mm-ipod's last acknowledgement; its SYN's outstanding packets */
     unsigned ctl, files, ea;          /* session ids from mm-ipod's SYN */
     unsigned csmn;
     /* state */
@@ -62,9 +69,39 @@ static struct {
         unsigned char* p;
     } q[QMAX];
     unsigned qn;
-    unsigned long to_phone, from_phone;
-} g_d = {.fd = -1, .wmu = PTHREAD_MUTEX_INITIALIZER, .qmu = PTHREAD_MUTEX_INITIALIZER};
+    unsigned long to_phone, from_phone, route;
+} g_d = {.fd = -1, .wmu = PTHREAD_MUTEX_INITIALIZER, .ackcv = PTHREAD_COND_INITIALIZER, .qmu = PTHREAD_MUTEX_INITIALIZER};
 static unsigned char g_in[70000], g_csm[70000];   /* outside g_d: zero-filled, not in the file */
+
+/* Route guidance (the HUD's arrows). In the car, nbt-aa's CarPlay HUD proxy (libnbt-cpadapter.so, behind our adapter
+ * in LibPath) adds a route guidance display to mm-ipod's identification and sends 5200 itself ("RGD start submitted",
+ * again every 2 s five times, then every 30 s: car 2026-11-27); by its own strings it takes the iPhone's 5201/5202/5204
+ * off the link before mm-ipod and draws the arrows on the HUD (not yet seen over the cable). Without such a proxy
+ * mm-ipod's identification lists none of them and nothing is passed on. The iPhone sizes its messages to the display
+ * in OUR identification (cp.h CP_RG_*), so they go on only where the display on mm-ipod's side declares at least as
+ * much (its limits are logged). The iPhone sends a manoeuvre (5202) once, when the route starts or changes, usually
+ * before mm-ipod is connected; so the last of each is kept here and replayed when mm-ipod asks, from cp_iap2.c's loop
+ * (iap2dev_drain) and within mm-ipod's window of outstanding packets (10 on the car). */
+#define RG_MAN 64           /* manoeuvre indices kept (5202 parameter 1) */
+#define RG_LANES 16         /* lane guidance indices kept (5204 parameter 1) */
+#define RG_MAX 4096         /* longest route guidance message kept or passed on */
+#define RG_REPLAY_MS 2000   /* the proxy's repeated 5200 replays at most this often */
+static struct {
+    pthread_mutex_t mu;     /* the copies, sub/comp; taken before wmu, never after */
+    int sub;                /* mm-ipod's side asked for route guidance (5200, until 5203) */
+    unsigned comp;          /* the display id it asked for: parameter 0 of what goes to mm-ipod */
+    unsigned char* upd;     /* the iPhone's last 5201 */
+    unsigned updn;
+    unsigned char* man[RG_MAN];
+    unsigned mann[RG_MAN];
+    unsigned char* lane[RG_LANES];
+    unsigned lanen[RG_LANES];
+    long long replayed;
+    int replay;             /* a replay is due (sent from iap2dev_drain) */
+    unsigned short lim[9];  /* the limits of mm-ipod's side's display: its parameter 30, sub-parameters 2..8 */
+    unsigned have;          /* which of them it declared (bit per sub-parameter) */
+    unsigned told;          /* log-once bits */
+} g_rg_dev = {.mu = PTHREAD_MUTEX_INITIALIZER};
 
 static unsigned char csum8(const unsigned char* b, unsigned n)
 {
@@ -116,6 +153,23 @@ static int dev_packet(unsigned control, unsigned seq, unsigned session, const un
     return dev_raw(f, len);
 }
 
+/* Before a packet from any thread but the reader (which takes the acknowledgements in): wait while mm-ipod's window
+ * of outstanding packets is full, at most 1 s, then send anyway (the device side has no retransmission); wmu held */
+static void wait_window(void)
+{
+    struct timespec until;
+    if (g_d.thr_on && pthread_equal(pthread_self(), g_d.thr))
+        return;
+    clock_gettime(CLOCK_REALTIME, &until);
+    until.tv_sec += 1;
+    while (g_d.up && ((g_d.seq - g_d.acked) & 0xff) >= g_d.window)
+        if (pthread_cond_timedwait(&g_d.ackcv, &g_d.wmu, &until) == ETIMEDOUT) {
+            if (!g_d.window_told++)
+                say("iap2dev: mm-ipod acknowledged nothing for 1 s with %u packets out; sending on", g_d.window);
+            break;
+        }
+}
+
 /* a control-session message to mm-ipod (any thread) */
 static int dev_send(unsigned id, const unsigned char* params, unsigned n)
 {
@@ -137,6 +191,11 @@ static int dev_send(unsigned id, const unsigned char* params, unsigned n)
     memcpy(m + 6, params, n);
     while (off < n + 6 && !rc) {
         const unsigned k = n + 6 - off < chunk ? n + 6 - off : chunk;
+        wait_window();
+        if (!g_d.up) {
+            rc = -1;
+            break;
+        }
         g_d.seq = (g_d.seq + 1) & 0xff;
         rc = dev_packet(0x40, g_d.seq, g_d.ctl, m + off, k);
         off += k;
@@ -212,6 +271,7 @@ static void identification(const unsigned char* p, unsigned n)
     str_param(p, n, 1, model, sizeof(model));
     str_param(p, n, 2, maker, sizeof(maker));
     say("iap2dev: mm-ipod is \"%s\" (%s, %s)", name, model, maker);
+    g_d.nrecv = 0;   /* a new identification replaces the last one's list */
     for (i = 6; i <= 7; ++i) {
         unsigned k, at = 0;
         list[0] = 0;
@@ -235,6 +295,225 @@ static void identification(const unsigned char* p, unsigned n)
         }
         say("iap2dev: identification parameters:%s", list);
     }
+    pthread_mutex_lock(&g_rg_dev.mu);
+    g_rg_dev.have = 0;
+    if ((v = dprm_find(p, n, 30, &l)) != 0) {   /* RouteGuidanceDisplayComponent: 0 its id, 1 its name, 2..8 limits */
+        unsigned l2, at = 0;
+        const unsigned char* c = dprm_find(v, l, 0, &l2);
+        const int cid = c && l2 >= 2 ? (int)get16(c) : -1;
+        str_param(v, l, 1, name, sizeof(name));
+        list[0] = 0;
+        for (i = 2; i <= 8; ++i) {
+            const unsigned char* x = dprm_find(v, l, i, &l2);
+            if (x && l2 >= 2) {
+                g_rg_dev.lim[i] = (unsigned short)get16(x);
+                g_rg_dev.have |= 1u << i;
+                at += (unsigned)snprintf(list + at, sizeof(list) - at, " %u", g_rg_dev.lim[i]);
+            } else
+                at += (unsigned)snprintf(list + at, sizeof(list) - at, " -");
+        }
+        say("iap2dev: mm-ipod's side has a route guidance display: id %d, \"%s\", limits (2..8):%s", cid, name, list);
+    }
+    pthread_mutex_unlock(&g_rg_dev.mu);
+}
+
+/* --- route guidance --- */
+
+static void rg_keep(unsigned char** slot, unsigned* sn, const unsigned char* p, unsigned n)
+{
+    unsigned char* c = n <= RG_MAX ? malloc(n ? n : 1) : 0;
+    if (c)
+        memcpy(c, p, n);
+    free(*slot);   /* a message too long to keep also drops the older one: no stale replay */
+    *slot = c;
+    *sn = c ? n : 0;
+}
+
+static void rg_drop(unsigned char** slot, unsigned* sn)
+{
+    free(*slot);
+    *slot = 0;
+    *sn = 0;
+}
+
+static void rg_tell(unsigned bit, const char* what, unsigned id)
+{
+    if (g_rg_dev.told & bit)
+        return;
+    g_rg_dev.told |= bit;
+    say("iap2dev: route guidance %04x not passed on: %s", id, what);
+}
+
+/* does mm-ipod's side's display take what our display let the iPhone send in this message? caller holds mu */
+static int rg_fits(unsigned id)
+{
+    static const unsigned short ours[9] = {0, 0, CP_RG_NAME_MAX, CP_RG_NAME_MAX, CP_RG_NAME_MAX, CP_RG_NAME_MAX,
+                                           CP_RG_MANOEUVRES, CP_RG_LANE_DESC, CP_RG_LANES};
+    const unsigned from = id == 0x5204 ? 7 : 2, to = id == 0x5204 ? 8 : 6;
+    unsigned i;
+    for (i = from; i <= to; ++i)
+        if (!(g_rg_dev.have & 1u << i) || g_rg_dev.lim[i] < ours[i])
+            return 0;
+    return 1;
+}
+
+/* One route guidance message for mm-ipod into out (RG_MAX bytes): parameter 0 (the display ids) set to the one it asked
+ * for. Every parameter is checked; anything malformed, too long, not in mm-ipod's identification or larger than its
+ * display stays here. Caller holds mu. */
+static int rg_prepare(unsigned id, const unsigned char* p, unsigned n, unsigned char* out)
+{
+    unsigned at = 0;
+    const unsigned bit = id == 0x5201 ? 1 : id == 0x5202 ? 2 : 4;
+    if (!receives(id)) {
+        rg_tell(bit, "mm-ipod's identification does not take it", id);
+        return -1;
+    }
+    if (!rg_fits(id)) {
+        rg_tell(bit << 12, "the display on mm-ipod's side takes less than ours (or did not say)", id);
+        return -1;
+    }
+    if (n > RG_MAX) {
+        rg_tell(bit << 4, "too long", id);
+        return -1;
+    }
+    memcpy(out, p, n);
+    while (at < n) {
+        unsigned l;
+        if (at + 4 > n || (l = get16(p + at)) < 4 || at + l > n) {
+            rg_tell(bit << 8, "malformed parameters", id);
+            return -1;
+        }
+        if (get16(p + at + 2) == 0 && l == 6)
+            put16(out + at + 4, g_rg_dev.comp);
+        at += l;
+    }
+    return 0;
+}
+
+static void rg_put(unsigned id, const unsigned char* out, unsigned n)
+{
+    if (!dev_send(id, out, n)) {
+        g_d.from_phone++;
+        g_d.route++;
+    }
+}
+
+/* the replay (cp_iap2.c's loop, iap2dev_drain): the manoeuvres the iPhone's last 5201 lists (parameter 13, in that
+ * order), the 5201, and the lane picture it shows (parameter 16); prepared under mu, sent after */
+static void rg_replay(void)
+{
+    struct {
+        unsigned id, n;
+        unsigned char* p;
+    } o[RG_MAN + 2];
+    unsigned no = 0, l, i, nm = 0;
+    const unsigned char* v;
+    pthread_mutex_lock(&g_rg_dev.mu);
+    if (!g_rg_dev.replay || !g_rg_dev.sub || !g_rg_dev.upd) {
+        g_rg_dev.replay = 0;
+        pthread_mutex_unlock(&g_rg_dev.mu);
+        return;
+    }
+    g_rg_dev.replay = 0;
+    if ((v = dprm_find(g_rg_dev.upd, g_rg_dev.updn, 13, &l)) != 0)
+        for (i = 0; i + 1 < l && no < RG_MAN; i += 2) {
+            const unsigned k = get16(v + i);
+            if (k < RG_MAN && g_rg_dev.man[k] && (o[no].p = malloc(RG_MAX)) != 0) {
+                if (!rg_prepare(0x5202, g_rg_dev.man[k], g_rg_dev.mann[k], o[no].p)) {
+                    o[no].id = 0x5202;
+                    o[no++].n = g_rg_dev.mann[k];
+                    ++nm;
+                } else
+                    free(o[no].p);
+            }
+        }
+    if ((o[no].p = malloc(RG_MAX)) != 0) {
+        if (!rg_prepare(0x5201, g_rg_dev.upd, g_rg_dev.updn, o[no].p)) {
+            o[no].id = 0x5201;
+            o[no++].n = g_rg_dev.updn;
+            if ((v = dprm_find(g_rg_dev.upd, g_rg_dev.updn, 16, &l)) != 0 && l >= 2) {
+                const unsigned k = get16(v);
+                if (k < RG_LANES && g_rg_dev.lane[k] && (o[no].p = malloc(RG_MAX)) != 0) {
+                    if (!rg_prepare(0x5204, g_rg_dev.lane[k], g_rg_dev.lanen[k], o[no].p)) {
+                        o[no].id = 0x5204;
+                        o[no++].n = g_rg_dev.lanen[k];
+                    } else
+                        free(o[no].p);
+                }
+            }
+        } else
+            free(o[no].p);
+    }
+    pthread_mutex_unlock(&g_rg_dev.mu);
+    for (i = 0; i < no; ++i) {
+        rg_put(o[i].id, o[i].p, o[i].n);
+        free(o[i].p);
+    }
+    if (no)
+        say("iap2dev: the iPhone's route replayed to mm-ipod (%u manoeuvres, %u messages)", nm, no);
+}
+
+/* 5200 from mm-ipod's side (its reader thread): noted, the replay is left to iap2dev_drain */
+static void rg_start(const unsigned char* p, unsigned n)
+{
+    unsigned l, at = 0, pos = 0;
+    char ids[64];
+    const unsigned char* v = dprm_find(p, n, 0, &l);
+    pthread_mutex_lock(&g_rg_dev.mu);
+    if (!v || l < 2) {
+        rg_tell(1 << 15, "mm-ipod's StartRouteGuidanceUpdates names no display", 0x5200);
+    } else if (!g_rg_dev.sub || g_rg_dev.comp != get16(v)) {
+        ids[0] = 0;
+        while (at + 4 <= n && pos + 8 < sizeof(ids)) {   /* its parameters, for the record */
+            const unsigned ll = get16(p + at);
+            if (ll < 4)
+                break;
+            pos += (unsigned)snprintf(ids + pos, sizeof(ids) - pos, " %u", get16(p + at + 2));
+            at += ll;
+        }
+        g_rg_dev.sub = 1;
+        g_rg_dev.comp = get16(v);
+        g_rg_dev.replay = 1;
+        g_rg_dev.replayed = ms_now();
+        say("iap2dev: mm-ipod's side wants route guidance for display %u (parameters%s)", g_rg_dev.comp, ids);
+    } else if (ms_now() - g_rg_dev.replayed >= RG_REPLAY_MS) {
+        g_rg_dev.replay = 1;
+        g_rg_dev.replayed = ms_now();
+    }
+    pthread_mutex_unlock(&g_rg_dev.mu);
+}
+
+static void rg_stop(void)
+{
+    pthread_mutex_lock(&g_rg_dev.mu);
+    if (g_rg_dev.sub)
+        say("iap2dev: mm-ipod's side stopped route guidance");
+    g_rg_dev.sub = 0;
+    g_rg_dev.replay = 0;
+    pthread_mutex_unlock(&g_rg_dev.mu);
+}
+
+/* the iPhone's 5201/5202/5204 (cp_iap2.c's loop): kept for a replay, passed on while mm-ipod's side wants them */
+static void rg_from_phone(unsigned id, const unsigned char* p, unsigned n)
+{
+    unsigned char out[RG_MAX];
+    unsigned l;
+    int go;
+    const unsigned char* v;
+    pthread_mutex_lock(&g_rg_dev.mu);
+    if (id == 0x5201)
+        rg_keep(&g_rg_dev.upd, &g_rg_dev.updn, p, n);
+    else if ((v = dprm_find(p, n, 1, &l)) != 0 && l >= 2) {
+        const unsigned k = get16(v);
+        if (id == 0x5202 && k < RG_MAN)
+            rg_keep(&g_rg_dev.man[k], &g_rg_dev.mann[k], p, n);
+        else if (id == 0x5204 && k < RG_LANES)
+            rg_keep(&g_rg_dev.lane[k], &g_rg_dev.lanen[k], p, n);
+    }
+    go = g_d.identified && g_rg_dev.sub && !rg_prepare(id, p, n, out);
+    pthread_mutex_unlock(&g_rg_dev.mu);
+    if (go)
+        rg_put(id, out, n);
 }
 
 static void log_once(unsigned id, unsigned n)
@@ -318,6 +597,12 @@ static void dev_message(unsigned id, const unsigned char* p, unsigned n)
     case 0x4159:
         g_d.sub_comm = 0;
         break;
+    case 0x5200:
+        rg_start(p, n);
+        break;
+    case 0x5203:
+        rg_stop();
+        break;
     default:
         log_once(id, n);
         break;
@@ -371,13 +656,15 @@ static void dev_syn(unsigned seq, const unsigned char* pl, unsigned pn)
         else if (pl[at + 1] == 2)
             g_d.ea = pl[at];
     }
-    say("iap2dev: mm-ipod's SYN: max packet %u, sessions control %u, files %u, external %u", g_d.maxlen, g_d.ctl,
-        g_d.files, g_d.ea);
+    say("iap2dev: mm-ipod's SYN: max packet %u, %u packets outstanding, sessions control %u, files %u, external %u",
+        g_d.maxlen, pl[1], g_d.ctl, g_d.files, g_d.ea);
     pthread_mutex_lock(&g_d.wmu);
     g_d.last_rx = seq;
     g_d.synced = 1;
     g_d.up = 0;
     g_d.seq = 0x2b;
+    g_d.acked = g_d.seq;
+    g_d.window = pl[1] ? pl[1] : 1;
     dev_packet(0xc0, g_d.seq, 0, pl, pn);
     pthread_mutex_unlock(&g_d.wmu);
 }
@@ -435,9 +722,18 @@ static void dev_link(void)
             say("iap2dev: mm-ipod reset the link");
             g_d.synced = g_d.up = g_d.authed = g_d.identified = 0;
             g_d.sub_np = g_d.sub_call = g_d.sub_comm = 0;
+            pthread_mutex_lock(&g_rg_dev.mu);
+            g_rg_dev.sub = 0;
+            pthread_mutex_unlock(&g_rg_dev.mu);
         } else if (control & 0x80)
             dev_syn(seq, pl, pn);
         else if (control & 0x40) {
+            pthread_mutex_lock(&g_d.wmu);   /* its acknowledgement, if it moves forward within what we sent */
+            if (((g_in[6] - g_d.acked) & 0xff) <= ((g_d.seq - g_d.acked) & 0xff)) {
+                g_d.acked = g_in[6];
+                pthread_cond_broadcast(&g_d.ackcv);
+            }
+            pthread_mutex_unlock(&g_d.wmu);
             if (!g_d.up && g_d.synced) {
                 pthread_mutex_lock(&g_d.wmu);
                 g_d.up = 1;
@@ -588,7 +884,17 @@ void iap2dev_stop(void)
         free(g_d.q[i].p);
     g_d.qn = 0;
     pthread_mutex_unlock(&g_d.qmu);
-    say("iap2dev: off (%lu messages to the iPhone, %lu to mm-ipod)", g_d.to_phone, g_d.from_phone);
+    pthread_mutex_lock(&g_rg_dev.mu);
+    rg_drop(&g_rg_dev.upd, &g_rg_dev.updn);
+    for (i = 0; i < RG_MAN; ++i)
+        rg_drop(&g_rg_dev.man[i], &g_rg_dev.mann[i]);
+    for (i = 0; i < RG_LANES; ++i)
+        rg_drop(&g_rg_dev.lane[i], &g_rg_dev.lanen[i]);
+    g_rg_dev.sub = 0;
+    g_rg_dev.told = 0;
+    pthread_mutex_unlock(&g_rg_dev.mu);
+    say("iap2dev: off (%lu messages to the iPhone, %lu to mm-ipod, %lu of them route guidance)", g_d.to_phone,
+        g_d.from_phone, g_d.route);
 }
 
 /* from cp_iap2.c's loop: what mm-ipod asked of the iPhone */
@@ -600,7 +906,7 @@ void iap2dev_drain(int (*send)(unsigned id, const unsigned char* p, unsigned n))
         pthread_mutex_lock(&g_d.qmu);
         if (!g_d.qn) {
             pthread_mutex_unlock(&g_d.qmu);
-            return;
+            break;
         }
         id = g_d.q[0].id;
         n = g_d.q[0].n;
@@ -612,12 +918,17 @@ void iap2dev_drain(int (*send)(unsigned id, const unsigned char* p, unsigned n))
         g_d.to_phone++;
         free(p);
     }
+    rg_replay();   /* due after mm-ipod's side asked for route guidance */
 }
 
 /* from cp_iap2.c's on_message: the iPhone's updates mm-ipod subscribed to */
 void iap2dev_from_phone(unsigned id, const unsigned char* p, unsigned n)
 {
     int want = 0;
+    if (id == 0x5201 || id == 0x5202 || id == 0x5204) {   /* kept also before mm-ipod is there */
+        rg_from_phone(id, p, n);
+        return;
+    }
     if (!g_d.identified)
         return;
     switch (id) {

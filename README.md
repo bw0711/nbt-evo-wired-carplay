@@ -34,7 +34,7 @@
 | Track title and artist on the cluster and HUD | ✅ | needs patch `w1`; firmware-specific |
 | Starts by itself, no laptop; "Trust" once | ✅ | iPhone Wi-Fi off = wired, on = wireless |
 | Wireless CarPlay unchanged | ✅ | the service never touches a phone with Wi-Fi on |
-| nbt-aa's navigation arrows on the HUD | ❌ | not forwarded over the cable yet |
+| nbt-aa's navigation arrows on the HUD | 🧪 | forwarded since 2026-12-02 (host tests only); not yet seen on a car: [checklist](car/CHECKLIST-hud-arrows.md) |
 | Other firmware than `NBTevo_N18032I`, other iPhones | ❓ | not tried yet: [send a car report](CONTRIBUTING.md#reporting-a-result-from-a-car) |
 
 > [!WARNING]
@@ -272,8 +272,9 @@ Safety nets that work without a laptop:
   iDrive → Mobile devices → iPhone → "Apple CarPlay", or press "Retry" in the error window.
 - **The first "Trust"** can take longer than that minute while you answer on the iPhone; then press "Retry".
 - **One pairing record:** a second iPhone overwrites it with its own "Trust".
-- **Not forwarded over the cable yet:** nbt-aa's navigation arrows on the HUD, cover art, call control from the car,
-  the car's GPS to the iPhone.
+- **Not forwarded over the cable yet:** cover art, call control from the car, the car's GPS to the iPhone.
+- **Navigation arrows on the HUD over the cable** (route guidance to nbt-aa's HUD proxy, with lane guidance offered to
+  the iPhone) are built and host-tested but have not run on a car.
 - **With the iPhone's Wi-Fi off**, the iPhone shows "Turn On Wi-Fi to Use Wireless CarPlay" while the head unit
   first tries wireless.
 - **Not yet run on a car:** the bridge built from a clean clone (`57e9f8a0…`, see [Dependencies](#dependencies)) and
