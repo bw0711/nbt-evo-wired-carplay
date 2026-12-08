@@ -36,6 +36,7 @@
 #include <time.h>
 #include <unistd.h>
 #include "cp.h"
+#include "cp_clock.h"
 
 #define ADAPTER_PORT 47600
 #define F_IAP2 1
@@ -47,7 +48,7 @@ static struct {
     int thr_on;
     volatile int stop;
     pthread_mutex_t wmu;              /* writes to fd, sequence numbers */
-    pthread_cond_t ackcv;             /* mm-ipod acknowledged something (with wmu) */
+    pthread_cond_t ackcv;             /* mm-ipod acknowledged something (with wmu); on CLOCK_MONOTONIC from iap2dev_start */
     int auth;                         /* 1: ask mm-ipod for certificate and signature */
     /* link */
     unsigned inn;
@@ -160,8 +161,7 @@ static void wait_window(void)
     struct timespec until;
     if (g_d.thr_on && pthread_equal(pthread_self(), g_d.thr))
         return;
-    clock_gettime(CLOCK_REALTIME, &until);
-    until.tv_sec += 1;
+    deadline_mono(&until, 1000);   /* ackcv waits on CLOCK_MONOTONIC: the car sets its wall clock while running */
     while (g_d.up && ((g_d.seq - g_d.acked) & 0xff) >= g_d.window)
         if (pthread_cond_timedwait(&g_d.ackcv, &g_d.wmu, &until) == ETIMEDOUT) {
             if (!g_d.window_told++)
@@ -859,6 +859,12 @@ static void* dev_thread(void* arg)
 
 void iap2dev_start(int auth, const char* phone_name)
 {
+    static int cv_mono;
+    if (!cv_mono) {   /* before the first thread that waits on it; the static initializer's clock is CLOCK_REALTIME */
+        pthread_cond_destroy(&g_d.ackcv);   /* not in use yet: nothing waits on it before this */
+        cond_init_mono(&g_d.ackcv);
+        cv_mono = 1;
+    }
     g_d.auth = auth;
     snprintf(g_d.name, sizeof(g_d.name), "%s", phone_name && *phone_name ? phone_name : "iPhone");
     g_d.stop = 0;

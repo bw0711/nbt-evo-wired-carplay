@@ -31,6 +31,8 @@ Basis: on 2026-11-26 in the car the probe passed iAP2 authentication with the Ev
 | `nbt_carplay.c` | `--state` defaults to `CP_RAM/nbt-carplay-state` (RAM). Upstream has `/var/opt/hmi/…`, that is, flash. At start `CP_RAM/nbt-aa-native` is created |
 | `cp_audio.c` | `liba2i_client.so` is looked for first in `/opt/mm/lib` (Evo) |
 | `cp_usb.c` | iPod handlers (`-dipod`, `busno=`, `devno=`) on Evo are recognised the same way as in upstream (checked in the car); on 2026-11-27 the `--auto` wait was added: the iPhone is not touched until the head unit is looking for a phone |
+| `cp_usb.c`, `cp_usb.h`, `cp_util.c`, `cp_clock.h`, `lwip_port/sys_arch.c` | Later upstream fixes ported on 2026-12-08: `fef734a` (transfers handed to io-usb without a time limit, running ones ended before the disconnect: io-usb crashed on a freed transfer's timer and restarted the head unit) and the cp_usb/cp_util/cp_clock/sys_arch parts of `ed604c2` (timed waits on `CLOCK_MONOTONIC`; its `cp_airplay.c` part is not taken, that code does not run in the bridge). Added: the transfer hand-over and `usb_close()` share one lock, as in OrpheeGT's GPL copy of this code, so no transfer reaches io-usb after `usb_close()` has looked at its pipe |
+| `cp_iap2dev.c`, `cp_iap2.c`, `cp.h` | The device role towards mm-ipod (this project, not upstream); its 1 s wait for mm-ipod's acknowledgements is on `CLOCK_MONOTONIC` too. The route guidance display we declare to the iPhone keeps 6 manoeuvres and 6 lane pictures, as the mm-ipod hooks with readable source do |
 
 ## Build
 

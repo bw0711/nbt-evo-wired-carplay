@@ -21,6 +21,15 @@ struct cp_options g_opt;
 volatile int g_stop;
 void say(const char* fmt, ...) { va_list ap; va_start(ap, fmt); printf("  [dev] "); vprintf(fmt, ap); va_end(ap); putchar('\n'); fflush(stdout); }
 long long ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000LL + t.tv_nsec / 1000000; }
+/* cp_clock.h on the host: macOS has no pthread_condattr_setclock, so these stay on the realtime clock, cv and deadline alike */
+void cond_init_mono(pthread_cond_t* c) { pthread_cond_init(c, 0); }
+void deadline_mono(struct timespec* t, unsigned ms)
+{
+    clock_gettime(CLOCK_REALTIME, t);
+    t->tv_sec += ms / 1000;
+    t->tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (t->tv_nsec >= 1000000000L) { t->tv_nsec -= 1000000000L; ++t->tv_sec; }
+}
 void put16(unsigned char* p, unsigned v) { p[0] = (unsigned char)(v >> 8); p[1] = (unsigned char)v; }
 void put32(unsigned char* p, unsigned v) { put16(p, v >> 16); put16(p + 2, v & 0xffff); }
 unsigned get16(const unsigned char* p) { return (unsigned)p[0] << 8 | p[1]; }
@@ -285,7 +294,7 @@ int main(void)
         for (i = 0; i < 5; ++i) put16(l + 2 * i, t[i]);
         at = dprm(params, at, 7, l, 10);
         at = dprm(params, at, 22, "x", 1);
-        at = rg_display(params, at, 7, 64, 8);   /* as large as ours */
+        at = rg_display(params, at, 7, 256, 6);  /* st1ng's librghook: names 256, manoeuvres 6 (ours: 64, 6) */
         a_msg(0x1d01, params, at);
     }
     assert(a_expect(params, &n) == 0x1d02);
@@ -365,7 +374,12 @@ int main(void)
             unsigned in;
             put16(l, t[0]); put16(l + 2, t[1]);
             in = dprm(id1, 0, 7, l, 4);
-            in = rg_display(id1, in, 7, 32, 8);
+            in = rg_display(id1, in, 7, 32, 6);
+            identification(id1, in);
+            iap2dev_from_phone(0x5201, up, upn);
+            a_quiet();
+            in = dprm(id1, 0, 7, l, 4);             /* names large enough, but fewer manoeuvres than ours */
+            in = rg_display(id1, in, 7, 256, CP_RG_MANOEUVRES - 1);
             identification(id1, in);
             iap2dev_from_phone(0x5201, up, upn);
             a_quiet();

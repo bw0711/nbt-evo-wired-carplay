@@ -25,6 +25,15 @@ struct cp_options g_opt;
 volatile int g_stop;
 void say(const char* fmt, ...) { va_list ap; va_start(ap, fmt); printf("  [bridge] "); vprintf(fmt, ap); va_end(ap); putchar('\n'); fflush(stdout); }
 long long ms_now(void) { struct timespec t; clock_gettime(CLOCK_MONOTONIC, &t); return t.tv_sec * 1000LL + t.tv_nsec / 1000000; }
+/* cp_clock.h on the host: macOS has no pthread_condattr_setclock, so these stay on the realtime clock, cv and deadline alike */
+void cond_init_mono(pthread_cond_t* c) { pthread_cond_init(c, 0); }
+void deadline_mono(struct timespec* t, unsigned ms)
+{
+    clock_gettime(CLOCK_REALTIME, t);
+    t->tv_sec += ms / 1000;
+    t->tv_nsec += (long)(ms % 1000) * 1000000L;
+    if (t->tv_nsec >= 1000000000L) { t->tv_nsec -= 1000000000L; ++t->tv_sec; }
+}
 void sleep_ms(unsigned ms) { usleep(ms * 1000); }
 void put16(unsigned char* p, unsigned v) { p[0] = (unsigned char)(v >> 8); p[1] = (unsigned char)v; }
 void put32(unsigned char* p, unsigned v) { put16(p, v >> 16); put16(p + 2, v & 0xffff); }

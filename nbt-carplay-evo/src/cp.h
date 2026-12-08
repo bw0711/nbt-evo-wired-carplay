@@ -135,9 +135,12 @@ void iap2dev_from_phone(unsigned id, const unsigned char* p, unsigned n);
 /* the route guidance display our identification gives the iPhone (cp_iap2.c); cp_iap2dev.c passes the iPhone's route
  * to mm-ipod's side only if its own display takes at least as much */
 #define CP_RG_NAME_MAX 64       /* road / destination names, manoeuvre description (parameters 2..5) */
-#define CP_RG_MANOEUVRES 8      /* manoeuvres kept (6) */
+/* 6 and 6: the route guidance hooks in mm-ipod whose source is readable (st1ng's librghook, ftojke's) tell the iPhone
+ * they keep 6 manoeuvres and 6 lane pictures, and cp_iap2dev.c passes route guidance on only to a display that keeps at
+ * least what ours promises the iPhone; with 8 here, nothing went to such a hook (2026-12-08) */
+#define CP_RG_MANOEUVRES 6      /* manoeuvres kept (6) */
 #define CP_RG_LANE_DESC 64      /* lane guidance description (7) */
-#define CP_RG_LANES 8           /* lane guidance pictures kept (8) */
+#define CP_RG_LANES 6           /* lane guidance pictures kept (8) */
 const unsigned char* ncm_bridge_ip4(void);   /* tap0's IPv4 address */
 
 /* ---- cp_auto.c (Evo port): --auto, the bridge as a service ---- */

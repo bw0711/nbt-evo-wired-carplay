@@ -1,3 +1,5 @@
 upstream: https://github.com/JayJay3071/nbt-android-auto commit 78b098e1cffc3da5324a2b73870776c87850a5b4 (Wed Nov 25 21:29:48 2026 +0100)
 folder: src/carplay (nbt_carplay, GPL-3.0-only, Copyright (C) 2026 Valentin Radu)
+later upstream commits ported (2026-12-08): fef734a (cp_usb.c/.h), ed604c2 without cp_airplay.c (cp_clock.h, cp_usb.c, cp_util.c, lwip_port/sys_arch.c)
+idea taken from OrpheeGT/nbt-android-auto-carplay (car/carplay, GPL-3.0-only): one lock for the transfer hand-over and usb_close()
 lwIP 2.2.1 (77dcd25a) and Monocypher 4.0.2 (0d85f98c) as pinned in scripts/carplay_deps.py; Mbed TLS 3.6.7 as in probe-evo
