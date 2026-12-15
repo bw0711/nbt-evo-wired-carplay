@@ -302,6 +302,16 @@ Safety nets that work without a laptop:
   [luka-dev/qnx65-armv7-toolchain](https://github.com/luka-dev/qnx65-armv7-toolchain) with
   `./host-scripts/qnx-run.sh build 4.9` (needs network, about 30 minutes, ~1 GB).
 - `git`, `curl`, `python3`, `ssh`, and `clang` (Xcode command line tools) for the host tests.
+  - **macOS 26:** Apple clang's AddressSanitizer aborts before `main` there (Apple clang 16 on 26.6.2, even an empty
+    program), so `scripts/test-host.sh` stops at its first test. Homebrew's LLVM (`brew install llvm`) works. Newer
+    clang also checks calls through function pointers (`-fsanitize=function`, part of `undefined`), which the adapter
+    test makes on purpose: its types differ only in the first pointer argument. So the shim turns that one check off:
+    ```bash
+    mkdir -p /tmp/llvm-shim
+    printf '#!/bin/sh\nexec %s/bin/clang "$@" -fno-sanitize=function\n' "$(brew --prefix llvm)" > /tmp/llvm-shim/clang
+    chmod +x /tmp/llvm-shim/clang && ln -sf clang /tmp/llvm-shim/cc
+    PATH=/tmp/llvm-shim:$PATH ./scripts/test-host.sh
+    ```
 - Fetched by `scripts/fetch-deps.sh` at pinned commits: upstream
   [nbt-android-auto](https://github.com/JayJay3071/nbt-android-auto) `78b098e` (its Mbed TLS patch scripts),
   lwIP 2.2.1 (`77dcd25a`), Monocypher 4.0.2 (`0d85f98c`). Mbed TLS 3.6.7 is downloaded by `probe-evo/build.sh`
