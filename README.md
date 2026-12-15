@@ -245,7 +245,7 @@ new `cp_ctrl.c` (controller server), `cp_usb.c` (with `--auto`, the iPhone is no
 
 | Change | Where | Kept on | Undo |
 |---|---|---|---|
-| 29 PCM lines added to `[Audio]` (AAC lines kept) | `/var/opt/conn/carplay/carplay.ini` | flash; backup `carplay.ini.before-pcm` | `pcm-revert` + restart |
+| 21 PCM lines added to `[Audio]` (AAC lines kept) | `/var/opt/conn/carplay/carplay.ini` | flash; backup `carplay.ini.before-pcm` | `pcm-revert` + restart |
 | `[iAP2] LibPath` → our adapter (it loads the previous one) | same file | flash; backup `carplay.ini.before-iap2` | `iap2-uninstall` + restart |
 | programs, service, pairing record, autostart flag | `/var/opt/nbt-cp/` | flash | `auto-off`, `auto-uninstall` (`PURGE=1` also removes the pairing) |
 | adapter's start counter (boot-loop guard) | `/var/opt/nbt-cp/starts` | flash, 2 small writes per boot | goes with the adapter |
@@ -360,11 +360,16 @@ conn-patch/build.sh              # "patch table from …"; a "left out" warning 
 **3. Uncompressed sound (FLASH).**
 ```bash
 car/car-chip-test.sh pcm-check   # "… 0 of them PCM; backup on the head unit: no"
-car/car-chip-test.sh pcm-apply   # "29 PCM lines added", "written, SHA-256 …"
+car/car-chip-test.sh pcm-apply   # "21 PCM lines added", "written, SHA-256 …"
 ```
 Wait 30 seconds, then restart the head unit: hold the volume knob for about 30 seconds until the screen goes dark,
 or switch the ignition off, let the unit go to sleep, and switch it on again. Open SSH again, then run `pcm-check`;
-it should now show 29 PCM lines. Check that wireless CarPlay still works as before.
+it should now show 21 PCM lines. Check that wireless CarPlay still works as before.
+
+Installed the PCM lines before the microphone fix (29 PCM lines; recordings and voice messages over the cable sound
+pitched up and choppy, [#2](https://github.com/bw0711/nbt-evo-wired-carplay/issues/2))? Run
+`car/car-chip-test.sh pcm-update` instead (FLASH): it swaps only those lines for the current set, keeps the adapter in
+`LibPath`, and leaves the old file in `carplay.ini.before-pcm-update`. Restart the head unit as above.
 
 **4. Track names on the cluster (FLASH).**
 ```bash
@@ -403,7 +408,7 @@ Follow the person's steps above, with these rules. The rules come first, and a s
 
 **Rules**
 1. **FLASH stages need the owner's explicit "yes" for that stage, given at that moment.** A yes for one stage does
-   not cover the next. The FLASH stages are `pcm-apply`, `pcm-revert`, `iap2-install`, `iap2-uninstall`,
+   not cover the next. The FLASH stages are `pcm-apply`, `pcm-update`, `pcm-revert`, `iap2-install`, `iap2-uninstall`,
    `auto-install`, `auto-on`, `auto-off` and `auto-uninstall`. The RAM stages also touch a live head unit, so say
    what you are about to run before running them: `conn-apply`, `conn-revert`, `bridge*`, `auto-try`, `push`,
    `session` and `cleanup`. The read-only stages need no yes: `check`, `conn-pull`, `conn-check`, `pcm-check`,
@@ -439,7 +444,7 @@ Follow the person's steps above, with these rules. The rules come first, and a s
 | B3 | `car/car-chip-test.sh conn-pull` then `conn-patch/build.sh` | read, local | `patch table from`; any `left out` → tell the owner track names will not work |
 | B4 | `car/car-chip-test.sh pcm-check` | read | `0 of them PCM; backup on the head unit: no` |
 | B5 | `car/car-chip-test.sh pcm-apply` (ask) | FLASH | `PCM lines added`, `written, SHA-256` |
-| B6 | owner restarts the head unit and reopens SSH; `pcm-check` | read | `29 of them PCM` |
+| B6 | owner restarts the head unit and reopens SSH; `pcm-check` | read | `21 of them PCM` (29 = lines from before the microphone fix: `pcm-update`, ask) |
 | B7 | `car/car-chip-test.sh iap2-check`, then `iap2-install` (ask) | FLASH | `chaining to`, `installed` |
 | B8 | owner restarts, reopens SSH; `iap2-check` | read | `initialized` (later `start count cleared`) |
 | B9 | `car/car-chip-test.sh auto-install` (ask) | FLASH | `installed (no autostart flag yet)` |
