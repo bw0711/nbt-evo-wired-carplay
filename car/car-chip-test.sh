@@ -34,6 +34,8 @@
 #   ./car-chip-test.sh pcm-check     read only: has the live carplay.ini the uncompressed PCM audio lines, is a backup there
 #   ./car-chip-test.sh pcm-apply     FLASH: backup of /var/opt/conn/carplay/carplay.ini, then the PCM lines added
 #                                 (make_pcm_ini.py); takes effect after the head unit restarts (ignition off/on)
+#   ./car-chip-test.sh pcm-update    FLASH: PCM lines from an earlier make_pcm_ini.py replaced by the current set (the
+#                                 rest of the file, LibPath included, stays); restart the head unit afterwards
 #   ./car-chip-test.sh pcm-revert    FLASH: the backup back in place (then restart the head unit)
 #   ./car-chip-test.sh iap2-check    read only: carplay.ini [iAP2] LibPath, the adapter's files and log
 #   ./car-chip-test.sh iap2-install  FLASH: iap2-adapter in front of the current [iAP2] LibPath (it chains to
@@ -429,8 +431,11 @@ do_trace() {
 # the iPhone opened no audio stream. pcm-apply keeps a backup beside it (carplay.ini.before-pcm, written once, never
 # overwritten) and a copy here, adds the PCM lines from make_pcm_ini.py, and checks every write by SHA-256. Fail closed:
 # no write if the file has PCM lines already or the backup exists (apply) / is missing (revert).
+# pcm-update (issue #2: microphone rates) swaps only the block make_pcm_ini.py added for the current set, so the adapter
+# in LibPath stays; the file as it was goes to carplay.ini.before-pcm-update (overwritten by each update) and here.
 CPINI=/var/opt/conn/carplay/carplay.ini
 CPBAK=/var/opt/conn/carplay/carplay.ini.before-pcm
+CPUPD=/var/opt/conn/carplay/carplay.ini.before-pcm-update
 hu_sha() { run "cat $1" < /dev/null 2>/dev/null | shasum -a 256 | cut -c1-64; }
 do_pcm() {
     local what=$1 have bak want got
@@ -459,6 +464,18 @@ do_pcm() {
         got=$(hu_sha $CPINI)
         [ "$want" = "$got" ] || [ -n "${DRY:-}" ] || { note "  MISMATCH after the rename: run $0 pcm-revert"; return 1; }
         note "  written, SHA-256 ${want:0:16}. Wait 30 s, then ignition off, wait for the screen to go dark, ignition on."
+        ;;
+    update)
+        [ "$have" != 0 ] || [ -n "${DRY:-}" ] || { note "  no PCM lines: use pcm-apply"; return 1; }
+        [ "$bak" = yes ] || [ -n "${DRY:-}" ] || { note "  no $CPBAK: these PCM lines did not come from pcm-apply, nothing written"; return 1; }
+        rm -f "$R/carplay.ini.pcm"
+        python3 -I "$HERE/make_pcm_ini.py" --update "$R/carplay.ini.now" "$R/carplay.ini.pcm" 2>&1 | sed 's/^/  /' | tee -a "$R/summary.txt"
+        [ -s "$R/carplay.ini.pcm" ] || [ -n "${DRY:-}" ] || { note "  nothing written"; return 1; }
+        cp "$R/carplay.ini.now" "$R/carplay.ini.before-pcm-update"
+        run "cp $CPINI $CPUPD" < /dev/null
+        [ "$(hu_sha $CPUPD)" = "$(shasum -a 256 < "$R/carplay.ini.now" | cut -c1-64)" ] || [ -n "${DRY:-}" ] || { note "  copy of the old file does not match: nothing else written"; return 1; }
+        hu_put "$R/carplay.ini.pcm" "$CPINI" || { note "  run $0 pcm-check; the file before this update is $CPUPD"; return 1; }
+        note "  written, SHA-256 $(shasum -a 256 < "$R/carplay.ini.pcm" | cut -c1-16); the file before it: $CPUPD. Restart the head unit as after pcm-apply."
         ;;
     revert)
         [ "$bak" = yes ] || [ -n "${DRY:-}" ] || { note "  no $CPBAK on the head unit: nothing written (the Mac copy is in an earlier run folder)"; return 1; }
@@ -647,7 +664,7 @@ do_cleanup() {
 
 cmd=${1:-}
 case "$cmd" in
-    check|push|acp-read|acp-sign|iphone|iphone-free|session|bridge|bridge-start|bridge-ctrl|pf-check|trace|nbt-aa-pull|iap2-check|iap2-install|iap2-uninstall|auto-check|auto-install|auto-try|auto-on|auto-off|auto-uninstall|pcm-check|pcm-apply|pcm-revert|conn-pull|conn-check|conn-apply|conn-revert|cleanup|all) ;;
+    check|push|acp-read|acp-sign|iphone|iphone-free|session|bridge|bridge-start|bridge-ctrl|pf-check|trace|nbt-aa-pull|iap2-check|iap2-install|iap2-uninstall|auto-check|auto-install|auto-try|auto-on|auto-off|auto-uninstall|pcm-check|pcm-apply|pcm-update|pcm-revert|conn-pull|conn-check|conn-apply|conn-revert|cleanup|all) ;;
     *) sed -n '2,/^set -u/p' "$0" | grep -v '^set -u' | sed 's/^# \{0,1\}//'; exit 2 ;;
 esac
 need_ssh
@@ -678,6 +695,7 @@ case "$cmd" in
     auto-uninstall) do_auto uninstall ;;
     pcm-check) do_pcm check ;;
     pcm-apply) do_pcm apply ;;
+    pcm-update) do_pcm update ;;
     pcm-revert) do_pcm revert ;;
     nbt-aa-pull) do_nbt_aa_pull ;;
     conn-pull) do_conn_pull ;;

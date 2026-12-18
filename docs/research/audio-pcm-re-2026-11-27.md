@@ -62,3 +62,25 @@ Checked on the Mac on a copy of the car's file: apply → 37 FormatSupport rows,
 - The `input` flag in `CarPlayCheckAudioFormatSupport` for media/microphone.
 - Whether a wireless iPhone will start to choose PCM instead of AAC (Wi-Fi can carry it, but the behaviour will change); check on the spot.
 - Microphone: the input mask is apparently the same type mask (telephony 8/16/24 kHz, Siri 24–48 kHz mono).
+
+## Update 2026-12-15: microphone rates (issue #2)
+A car report from `NBTevo_Y22292I` ([#2](https://github.com/bw0711/nbt-evo-wired-carplay/issues/2)): with the 29 lines
+above, a recording app opened the microphone at PCM 44.1 kHz (`Audio Type: speechRecognition; Audio Format:
+PCM/44100/16/1; Input: YES`), and the recording played back pitched up and choppy. Siri took 24 kHz and was fine. The
+head unit's own AAC lines offer the microphone types only at 16 and 24 kHz (speechRecognition: 24 only), so the
+microphone path is apparently filled only at those rates. The reporter limited the PCM lines of the microphone types to
+the same rates, and recordings sounded normal after a restart.
+
+`make_pcm_ini.py` now does the same, with the car's latencies for each rate (default 16 kHz 95000/151000, 24 kHz
+83400/140000; telephony 16 kHz 145000/201000, 24 kHz 133400/190000; compatibility as default). 21 lines:
+
+| Stream | Type | PCM |
+|---|---|---|
+| MainAudio | default, compatibility, telephony | 16, 24 kHz mono |
+| MainAudio | speechRecognition | 24 kHz mono |
+| MainAudio | media | 44.1, 48 kHz stereo |
+| MainAudio | alert | 44.1, 48 kHz mono and stereo |
+| AltAudio | default, compatibility | 44.1, 48 kHz mono and stereo |
+
+A head unit that already has the 29 lines gets the new set with `pcm-update`, which replaces only the block between
+the script's own markers.
