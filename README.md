@@ -5,9 +5,9 @@
 <p align="center">
   <a href="LICENSE"><img alt="License: GPL-3.0-only" src="https://img.shields.io/badge/license-GPL--3.0--only-blue"></a>
   <img alt="Head unit: NBT Evo ID6" src="https://img.shields.io/badge/head%20unit-NBT%20Evo%20ID6-1d3557">
-  <img alt="Tested firmware: NBTevo_N18032I" src="https://img.shields.io/badge/tested-NBTevo__N18032I-2a9d8f">
-  <img alt="Tested on iOS 27.2.1" src="https://img.shields.io/badge/iOS-27.2.1-2a9d8f">
-  <img alt="Status: works on one car" src="https://img.shields.io/badge/status-works%20on%20one%20car-e9c46a">
+  <img alt="Tested firmware: N18032I, U19384I, Y22292I" src="https://img.shields.io/badge/tested-N18032I%20%C2%B7%20U19384I%20%C2%B7%20Y22292I-2a9d8f">
+  <img alt="Tested on iOS 27.2.1 and 27.3.1" src="https://img.shields.io/badge/iOS-27.2.1%20%C2%B7%2027.3.1-2a9d8f">
+  <img alt="Status: works on three cars" src="https://img.shields.io/badge/status-works%20on%20three%20cars-e9c46a">
 </p>
 
 <p align="center">
@@ -32,20 +32,34 @@
 | Siri with the car's microphone | ✅ | PCM 24 kHz mono |
 | Steering-wheel track keys | ✅ | |
 | Track title and artist on the cluster and HUD | ✅ | needs patch `w1`; firmware-specific |
+| Phone calls | ✅ | tried on one car only (`NBTevo_Y22292I`, [#3](https://github.com/bw0711/nbt-evo-wired-carplay/pull/3)) |
 | Starts by itself, no laptop; "Trust" once | ✅ | iPhone Wi-Fi off = wired, on = wireless |
 | Wireless CarPlay unchanged | ✅ | the service never touches a phone with Wi-Fi on |
-| nbt-aa's navigation arrows on the HUD | 🧪 | forwarded since 2026-12-02 (host tests only); not yet seen on a car: [checklist](car/CHECKLIST-hud-arrows.md) |
-| Other firmware than `NBTevo_N18032I`, other iPhones | ❓ | not tried yet: [send a car report](CONTRIBUTING.md#reporting-a-result-from-a-car) |
+| Navigation arrows on the HUD, with nbtevo-carplay-advanced | 🧪 | an Apple Maps route showed on one car ([#2](https://github.com/bw0711/nbt-evo-wired-carplay/issues/2)); a long route has not been reported yet |
+| Navigation arrows on the HUD, with nbt-aa | 🧪 | host tests only, not yet seen on a car: [checklist](car/CHECKLIST-hud-arrows.md) |
+| Other firmware and iPhones | ❓ | see [Tested cars](#tested-cars); [send a car report](CONTRIBUTING.md#reporting-a-result-from-a-car) |
 
 > [!WARNING]
-> **Works on one car so far** (NBT Evo `NBTevo_N18032I`, iPhone15,2, iOS 27.2.1, 2026-11-27). It changes files on the
-> head unit's flash and code in its memory; every change has a backup and an undo, but a mistake can make the head
-> unit restart, and you need SSH access to recover. Read [Known limits](#known-limits) and
+> **Works on three cars so far** ([Tested cars](#tested-cars)). It changes files on the head unit's flash and code in
+> its memory; every change has a backup and an undo, but a mistake can make the head unit restart, and you need SSH
+> access to recover. Read [Known limits](#known-limits) and
 > [Rolling back](#rolling-back) first. You use it at your own risk.
+
+## Tested cars
+
+| Head-unit firmware | Car | iPhone, iOS | CarPlay adapter in `LibPath` before | Not tested there |
+|---|---|---|---|---|
+| `NBTevo_N18032I` | the maintainer's | iPhone15,2, 27.2.1 | nbt-aa's | calls, the current PCM lines, any bridge since `2260c39` |
+| `NBTevo_Y22292I` ([#2](https://github.com/bw0711/nbt-evo-wired-carplay/issues/2)) | F32 430i, 2019 | iPhone 18 Pro, 27.2.1 | the factory one | a second iPhone, a long route |
+| `NBTevo_U19384I`, retrofitted ([#6](https://github.com/bw0711/nbt-evo-wired-carplay/issues/6)) | F22 M235i, 2016 | iPhone 18 Pro, 27.3.1 | the factory one | calls, HUD, long-term use |
+
+On all three, `w1` fits, the track shows on the cluster, and wireless CarPlay works afterwards. The last two rows are
+their owners' reports.
 
 <details>
 <summary><b>Contents</b></summary>
 
+- [Tested cars](#tested-cars)
 - [Why](#why)
 - [How it was done](#how-it-was-done)
 - [How it works](#how-it-works)
@@ -266,35 +280,37 @@ Safety nets that work without a laptop:
 
 ## Known limits
 
-- **One car so far:** `NBTevo_N18032I`, one iPhone (iPhone15,2, iOS 27.2.1). Other firmware may lose the track
-  names (see [Dependencies](#dependencies)).
-- **The head unit looks for the phone for about a minute after it starts.** If you plug the cable in later, choose
-  iDrive → Mobile devices → iPhone → "Apple CarPlay", or press "Retry" in the error window.
+- **Three cars so far** ([Tested cars](#tested-cars)). Other firmware may lose the track names (see
+  [Dependencies](#dependencies)).
+- **The head unit looks for the phone for about a minute after it starts.** If you plug the cable in later, press
+  "Retry" in the error window, or choose iDrive → Mobile devices → iPhone → "Apple CarPlay". If that does not start a
+  new search (seen on `NBTevo_Y22292I` with the mode already set), turn the iPhone's Bluetooth off and on.
 - **The first "Trust"** can take longer than that minute while you answer on the iPhone; then press "Retry".
 - **One pairing record:** a second iPhone overwrites it with its own "Trust".
 - **Not forwarded over the cable yet:** cover art, call control from the car, the car's GPS to the iPhone.
-- **Navigation arrows on the HUD over the cable** (route guidance to nbt-aa's HUD proxy, with lane guidance offered to
-  the iPhone) are built and host-tested but have not run on a car.
+- **Navigation arrows on the HUD over the cable** need a route guidance add-on on the head unit. With
+  nbtevo-carplay-advanced, an Apple Maps route showed on the HUD of one car ([#2](https://github.com/bw0711/nbt-evo-wired-carplay/issues/2)). With nbt-aa's HUD proxy they
+  are host-tested only. A route with 20 or more manoeuvres has not been reported with either.
 - **With the iPhone's Wi-Fi off**, the iPhone shows "Turn On Wi-Fi to Use Wireless CarPlay" while the head unit
-  first tries wireless.
-- **Not yet run on a car:** the bridge built from a clean clone (`57e9f8a0…`, see [Dependencies](#dependencies)) and
-  the stage `conn-pull`.
+  first tries wireless. With Wi-Fi on, the iPhone may connect wirelessly instead of over the cable.
 
 ## Dependencies
 
 **Head unit**
-- BMW NBT Evo ID6 with factory (wireless) CarPlay enabled and working with your iPhone. Only `NBTevo_N18032I` has
-  been tested. On other firmware, `conn-patch/build.sh` leaves out each patch whose function differs:
+- BMW NBT Evo ID6 with factory (wireless) CarPlay enabled and working with your iPhone. See
+  [Tested cars](#tested-cars) for the firmware it has run on. On other firmware, `conn-patch/build.sh` leaves out each
+  patch whose function differs:
   - if `w1` is left out, the service runs CarPlay without track names on the cluster (it logs
     "w1 could not be applied");
   - if every patch is left out, `conn_patch` is not built, and `auto-install` refuses. That case needs work first.
 - Root SSH to the head unit over the ENET cable (OBD port; link-local address, the scripts default to
   `169.254.199.119`, set `HU=root@<address>` for yours). You need the root password.
 - The iPhone paired over Bluetooth with the head unit, and its mode in iDrive (Mobile devices) set to "Apple CarPlay".
-- Tested with the nbt-aa project's CarPlay adapter in `LibPath` (ours chains to whatever is there). With the plain
-  factory adapter it has been checked in the emulator only.
+- Tested in cars with the plain factory adapter and with the nbt-aa project's CarPlay adapter in `LibPath` (ours chains
+  to whatever is there).
 
-**iPhone:** iPhone15,2 with iOS 27.2.1 tested; any iPhone that does wired CarPlay should work.
+**iPhone:** iPhone15,2 (iOS 27.2.1) and iPhone 18 Pro (iOS 27.2.1, 27.3.1) tested; any iPhone that does wired CarPlay
+should work.
 
 **Build machine** (macOS tested; Linux should work):
 - Docker. On Apple silicon it runs the amd64 image under emulation.
@@ -318,17 +334,17 @@ Safety nets that work without a laptop:
   (SHA-256 checked).
 - For `conn_patch`: copies of your head unit's `Connectivity` and `libconn_carplay.so`, pulled by the read-only stage
   `car/car-chip-test.sh conn-pull`. They are head-unit code, so they stay on your machine and are never committed.
-  That stage is new and **has not run on a car yet**. It reads the files the running program was started from
-  (`/opt/conn/bin/Connectivity`, as the head unit's log shows). The tested car's table came from copies of those
+  It reads the files the running program was started from
+  (`/opt/conn/bin/Connectivity`, as the head unit's log shows). The `NBTevo_N18032I` table came from copies of those
   same files.
 
 **Optional:** [IDEmu](https://github.com/herrbimmer/IDEmu) with the USB patch in [`emu-usb/idemu/`](emu-usb/idemu/)
 and your own firmware image, for tests without the car; `capstone` for `tools/annot.py`.
 
-**Reproducible builds.** A clean clone (checked 2026-11-27) gives these files. The right-hand column shows what runs
-on the tested car:
+**Reproducible builds.** A clean clone of the first release, `fbc78bf`, gave these files (checked 2026-11-27). The
+right-hand column shows what runs on the `NBTevo_N18032I` car:
 
-| File | From a clean clone | On the tested car |
+| File | From a clean clone | On the `NBTevo_N18032I` car |
 |---|---|---|
 | `iap2-adapter/out/nbtcp_iap2_adapter.so` | `66f2037144c50ab28d60e83b497928ade643f9bb119d663fec6b0bb5bc5b537c` | the same |
 | `conn-patch/out/conn_patch` (table from `NBTevo_N18032I`) | `049887d8b90f26c6d5bf505a04462d35cd4b5399eb5efdd905aeac85dfb0e733` | the same |
@@ -337,8 +353,11 @@ on the tested car:
 
 The car's `nbt_carplay` differs only in the Mbed TLS objects. They come from a library build of 2026-11-26 whose
 exact compiler flags were not recorded, from the same sources and the same compiler. Linked against that library, the
-bridge from this repository is bit-for-bit the car's build. **The clean-clone bridge `57e9f8a0…` has not yet run on a
-car.**
+bridge from this repository is bit-for-bit the car's build. `57e9f8a0…` itself has not been reported from a car.
+
+Later commits change the bridge. From `5abf464` up to `3086947`, two owners built `nbt_carplay` `091137e4…` on their own
+and run it in their cars ([#2](https://github.com/bw0711/nbt-evo-wired-carplay/issues/2), [#6](https://github.com/bw0711/nbt-evo-wired-carplay/issues/6)). Both also got `conn_patch` `08313434…` (`w1` only: `c1` and `c2` do
+not fit their firmware). The adapter and `cpd.sh` are the ones in the table.
 
 ## Installing: for a person
 
@@ -406,8 +425,9 @@ service log says "cpd: started".
 **Everyday use, no laptop.**
 - **Wired:** switch the iPhone's Wi-Fi off in Settings and plug the cable in. CarPlay comes up in 10–30 s.
 - **Wireless:** leave Wi-Fi on. The cable then only charges.
-- After a head-unit start, the unit looks for the phone for about a minute. If you plug the cable in later, choose
-  iDrive → Mobile devices → iPhone → "Apple CarPlay", or press "Retry" in the error window.
+- After a head-unit start, the unit looks for the phone for about a minute. If you plug the cable in later, press
+  "Retry" in the error window, or choose iDrive → Mobile devices → iPhone → "Apple CarPlay". If that does not start a
+  new search (seen on `NBTevo_Y22292I` with the mode already set), turn the iPhone's Bluetooth off and on.
 
 ## Installing: for an agent
 
