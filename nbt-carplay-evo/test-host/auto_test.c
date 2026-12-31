@@ -6,12 +6,17 @@
  * 2. the gate, with the timings the car showed on 27.11: Wi-Fi off = a search of a line a second for 58 s (opens after
  *    6 s); Wi-Fi on = wireless up 1-3 s into it (never opens); old lines (sloginfo prints its buffer first) and a
  *    search that stopped do not count;
- * 3. the session's end after the takeover: exit code 3, or 4 and the "no w1" flag when it ended within 15 s with iAP2;
+ * 3. the session's end after the takeover: exit code 3, or 4 when it ended within 15 s with iAP2; two of those in a row
+ *    set the "no w1" flag and the next takeover goes without iAP2, one alone does not, and a session that lasts clears it;
  * 4. the reader: a real child process writing lines with the current time through a pipe (as `sloginfo -w`). */
 #include <assert.h>
 #include <stdarg.h>
+#include <sys/stat.h>
+#define STUB_DIR "/tmp/nbtcp-stub-test"
 #define NOW1_FLAG "/tmp/nbtcp-now1-test"
+#define QUICK1_FLAG "/tmp/nbtcp-quick1-test"
 #define PF_FILE "/tmp/nbtcp-tap0-test.pf"
+#define ADAPTER_PORT 47613
 #include "../src/cp_auto.c"
 
 struct cp_options g_opt;
@@ -45,8 +50,54 @@ static void reset(void)
 {
     pthread_mutex_lock(&g_a.m);
     g_a.streak = g_a.look = g_a.up = g_a.end = g_a.taken = 0;
-    g_a.factory = g_a.code = 0;
+    g_a.factory = g_a.code = g_a.lasted = 0;
     pthread_mutex_unlock(&g_a.m);
+}
+
+/* one run of the service: a takeover with iAP2 at t, the session up 30 s later and ended `ms` after that */
+static int one_session(long long t, int ms)
+{
+    reset();
+    g_a.taken = t;
+    g_a.factory = 1;
+    auto_line(line_at(t + 30000, UP), t + 30000);
+    assert(!auto_ended());
+    auto_line(line_at(t + 30000 + ms, END), t + 30000 + ms);
+    assert(auto_ended() && auto_ended());   /* polled every 200 ms: counted once */
+    return auto_code();
+}
+
+/* something listens where the iAP2 adapter would, and conn_patch "succeeds": only the flags decide about iAP2 */
+static void stand_ins(void)
+{
+    struct sockaddr_in a;
+    const int one = 1, s = socket(AF_INET, SOCK_STREAM, 0);
+    assert(s >= 0);
+    setsockopt(s, SOL_SOCKET, SO_REUSEADDR, &one, sizeof(one));
+    memset(&a, 0, sizeof(a));
+    a.sin_family = AF_INET;
+    a.sin_port = htons(ADAPTER_PORT);
+    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
+    assert(bind(s, (struct sockaddr*)&a, sizeof(a)) == 0 && listen(s, 8) == 0);
+    setenv("NBT_CP_PATCH", "/usr/bin/true", 1);
+    {   /* not this machine's pfctl: a stub first in PATH */
+        static char path[4096];
+        mkdir(STUB_DIR, 0700);
+        unlink(STUB_DIR "/pfctl");
+        assert(symlink("/usr/bin/true", STUB_DIR "/pfctl") == 0);
+        snprintf(path, sizeof(path), "%s:%s", STUB_DIR, getenv("PATH") ? getenv("PATH") : "/usr/bin:/bin");
+        setenv("PATH", path, 1);
+    }
+}
+
+/* does the next takeover go with iAP2? */
+static int next_with_iap2(void)
+{
+    reset();
+    g_opt.iap2_factory = 1;
+    auto_prepare();
+    assert(g_a.factory == (g_opt.iap2_factory != 0));
+    return g_a.factory;
 }
 
 int main(void)
@@ -105,6 +156,7 @@ int main(void)
     assert(auto_gate_open(t0 + 13200));
 
     /* 3. after the takeover */
+    stand_ins();
     reset();
     g_a.taken = t0;
     g_a.factory = 1;
@@ -112,10 +164,28 @@ int main(void)
     auto_line(line_at(t0 + 30000, UP), t0 + 30000);
     assert(!auto_ended());
     unlink(NOW1_FLAG);
+    unlink(QUICK1_FLAG);
     auto_line(line_at(t0 + 40002, END), t0 + 40002);   /* 10 s: the car on 27.11 without mm-ipod connected */
     assert(auto_ended() && auto_code() == 4);
-    assert(access(NOW1_FLAG, F_OK) == 0);
+    assert(access(NOW1_FLAG, F_OK) != 0 && access(QUICK1_FLAG, F_OK) == 0);   /* one: iAP2 gets another try */
+    assert(next_with_iap2());
+    assert(one_session(t0 + 60000, 10002) == 4);
+    assert(access(NOW1_FLAG, F_OK) == 0);   /* the same again: off for this boot */
+    assert(!next_with_iap2());
     unlink(NOW1_FLAG);
+    unlink(QUICK1_FLAG);
+    /* issue #6: a quick end at the first Trust, then a session that lasts, then another quick end: never off */
+    assert(one_session(t0, 1000) == 4);
+    assert(one_session(t0 + 60000, 300000) == 3);
+    assert(access(QUICK1_FLAG, F_OK) != 0);
+    assert(one_session(t0 + 600000, 14999) == 4);
+    assert(access(NOW1_FLAG, F_OK) != 0);
+    /* a session that lasts and is then unplugged (no END line) clears it too */
+    reset();
+    g_a.taken = t0 - 20000;
+    g_a.factory = 1;
+    auto_line(line_at(t0 - 16000, UP), t0 - 16000);
+    assert(!auto_ended() && access(QUICK1_FLAG, F_OK) != 0);
     reset();
     g_a.taken = t0;
     g_a.factory = 1;
@@ -148,6 +218,10 @@ int main(void)
     g_stop = 1;
     auto_finish();   /* ends the child */
     usleep(300000);
+    unlink(QUICK1_FLAG);
+    unlink(STUB_DIR "/pfctl");
+    rmdir(STUB_DIR);
+    assert(access(PF_FILE, F_OK) != 0);   /* auto_finish removed the rule file: the pf step ran */
     printf("auto test: all checks passed\n");
     return 0;
 }

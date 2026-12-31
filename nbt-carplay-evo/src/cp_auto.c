@@ -14,8 +14,9 @@
  * writes into it ("2026-11-27 12:04:03.709813 PM", UTC like the head unit's clock), so the old lines sloginfo prints
  * first do not count.
  *
- * Before the takeover: wired iAP2 for the cluster (--iap2-factory) only when nbtcp_iap2_adapter listens and no session
- * of this boot ended within QUICK_END_MS of its start (/dev/shmem/nbtcp-now1); the w1 patch in Connectivity is applied
+ * Before the takeover: wired iAP2 for the cluster (--iap2-factory) only when nbtcp_iap2_adapter listens and no two
+ * sessions in a row ended within QUICK_END_MS of their start in this boot (/dev/shmem/nbtcp-now1; the first one leaves
+ * /dev/shmem/nbtcp-quick1, and a session that lasts clears it); the w1 patch in Connectivity is applied
  * with it and reverted without it (Connectivity ends a wired session 10 s after its start when mm-ipod does not
  * connect, car 27.11). And a pass rule for tap0 in the pf anchor filter_USB (the main ruleset blocks every interface it
  * does not name), emptied again at the end.
@@ -44,7 +45,10 @@ extern char** environ;
 #define GATE_MS 6000        /* a search this long: the iPhone's Wi-Fi is off */
 #define FRESH_MS 2500       /* the search goes on: its last line at most this old */
 #define STALE_MS 5000       /* lines older (or newer) than this against our clock do not count */
-#define QUICK_END_MS 15000  /* a wired iAP2 session that ends this soon: w1 / --iap2-factory off for this boot */
+#define QUICK_END_MS 15000  /* wired iAP2 sessions that end this soon, two in a row: w1 / --iap2-factory off for this boot */
+#ifndef QUICK1_FLAG
+#define QUICK1_FLAG "/dev/shmem/nbtcp-quick1"
+#endif
 #ifndef NOW1_FLAG
 #define NOW1_FLAG "/dev/shmem/nbtcp-now1"
 #endif
@@ -60,9 +64,9 @@ static struct {
     long long streak, look;     /* wall ms: the current search's first and last line */
     long long up, end;          /* wall ms: the last "Session is UP" / "Session terminated" lines */
     long long taken;            /* wall ms: when we took the iPhone over (0: not yet) */
-    int factory, pf, code;
+    int factory, pf, code, lasted;
     pid_t slog;
-} g_a = {PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, 0, 0, 0, 0, 0, -1};
+} g_a = {PTHREAD_MUTEX_INITIALIZER, 0, 0, 0, 0, 0, 0, 0, 0, 0, -1};
 
 long long auto_wall_ms(void)
 {
@@ -126,18 +130,38 @@ int auto_gate_open(long long now)
     return open;
 }
 
+/* A wired session with iAP2 for the cluster ended within QUICK_END_MS. One can be bad luck: the first "Trust" (car
+ * report, issue #6). Two in a row: iAP2 for the cluster is off for the rest of this boot, so a head unit that ends every
+ * such session (mm-ipod not connected, car 27.11) drops it twice, not for ever. */
+static void quick_end(void)
+{
+    if (access(QUICK1_FLAG, F_OK) != 0) {
+        flag_set(QUICK1_FLAG, "a wired session with iAP2 for the cluster ended within 15 s\n");
+        if (access(QUICK1_FLAG, F_OK) == 0) {
+            say("auto: the session ended within 15 s: iAP2 for the cluster gets one more try");
+            return;
+        }   /* no first mark, no way to count: off now */
+    }
+    flag_set(NOW1_FLAG, "two wired sessions with iAP2 for the cluster in a row ended within 15 s\n");
+}
+
 /* after the takeover: the head unit's session with us has ended (0: not / not yet) */
 int auto_ended(void)
 {
     int ended = 0;
     pthread_mutex_lock(&g_a.m);
+    if (g_a.taken && g_a.factory && !g_a.lasted && g_a.up >= g_a.taken &&
+        (g_a.end > g_a.up ? g_a.end : auto_wall_ms()) - g_a.up >= QUICK_END_MS) {
+        g_a.lasted = 1;
+        unlink(QUICK1_FLAG);
+    }
     if (g_a.taken && g_a.up >= g_a.taken && g_a.end > g_a.up) {
         ended = 1;
         if (!g_a.code) {
             g_a.code = 3;
             if (g_a.factory && g_a.end - g_a.up < QUICK_END_MS) {
                 g_a.code = 4;
-                flag_set(NOW1_FLAG, "a wired session with iAP2 for the cluster ended within 15 s\n");
+                quick_end();
             }
         }
     }
@@ -302,7 +326,7 @@ void auto_prepare(void)
     char cmd[400];
     int factory = g_opt.iap2_factory != 0;
     if (factory && access(NOW1_FLAG, F_OK) == 0) {
-        say("auto: an earlier wired session of this boot ended within 15 s: no iAP2 for the cluster this time");
+        say("auto: two wired sessions in a row ended within 15 s: no iAP2 for the cluster this time");
         factory = 0;
     }
     if (factory && !adapter_listens()) {
