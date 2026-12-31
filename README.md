@@ -259,8 +259,8 @@ Safety nets that work without a laptop:
 - the adapter hands the CarPlay module the previous adapter directly (as if never installed) after two starts in a
   row that did not last 2 minutes, or when `/var/opt/nbt-cp/disable` exists;
 - `cpd.sh` stops after 5 crashes in a row and slows to one run a minute after 10 short runs;
-- if a wired session with iAP2 ends within 15 s, `w1` stays off until the next restart: CarPlay without track names
-  beats a loop of dropouts;
+- if two wired sessions with iAP2 in a row end within 15 s, `w1` stays off until the next restart: CarPlay without
+  track names beats a loop of dropouts;
 - `conn_patch` refuses if any byte of the function around the patch differs, for example after a firmware update.
   You then get CarPlay without track names.
 

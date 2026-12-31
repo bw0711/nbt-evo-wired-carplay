@@ -39,8 +39,10 @@ Log: `/dev/shmem/nbt-carplay.log` (RAM, moves to `.1` above 1 MB); adapter: `/de
 - The service is a separate process; a bridge crash does not touch Connectivity (the signal handler exits without a dump - a dump
   rebooted the head unit on 26.11). The adapter starts the service without Connectivity's files (only `/dev/null`), in its own process
   group, with no zombies; it does not start it a second time while the pid from `/dev/shmem/nbt-cpd.pid` is alive.
-- w1 is set only if the adapter is working. If a cable session with iAP2 broke off faster than 15 s, w1 and iAP2 for the
-  cluster are turned off until the end of the trip (`/dev/shmem/nbtcp-now1`): CarPlay without tracks is better than a loop of drops.
+- w1 is set only if the adapter is working. If two cable sessions with iAP2 in a row broke off faster than 15 s
+  (the first leaves `/dev/shmem/nbtcp-quick1`), w1 and iAP2 for the cluster are turned off until the end of the trip
+  (`/dev/shmem/nbtcp-now1`): CarPlay without tracks is better than a loop of drops. One alone does not count: the first
+  "Trust" can end that way (car report, issue #6). A session that lasts 15 s clears the first one.
 - conn_patch checks all the code around w1; after a head unit firmware update it will refuse (CarPlay will work, with no tracks).
 - It cannot be turned off without a laptop, so: 5 failures in a row - the service stays down until the next boot; 10 short runs
   in a row - no more often than once a minute. Over SSH: `rm /var/opt/nbt-cp/autostart` (from the next run) or `auto-off`.
